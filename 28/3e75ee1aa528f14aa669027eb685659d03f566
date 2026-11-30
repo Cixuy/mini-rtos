@@ -1,0 +1,40 @@
+src/main.c
+  s_c2602386027b04::t_1fd53238508603 358
+  s_c2602386027b04::t_8e0946c04006c1 88
+  s_c2602386027b04::t_88d700ec5d7a60 364-365
+  s_c2602386027b04::t_e0799bf52ed353 162-166
+  s_c2602386027b04::t_ec93c6515f758f 108-111
+  s_c2602386027b04::t_30e0274e7fbd9e 126
+src/rtos.c
+  s_c2602386027b04::t_2e6946377fd796 202-204
+README.md
+  s_c2602386027b04::t_b17e298872b4af 151-156
+src/rtos.h
+  s_c2602386027b04::t_b6febdfaa103f6 56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.11",
+  "base_commit_sha": "283e75ee1aa528f14aa669027eb685659d03f566",
+  "prompts": {},
+  "humans": {
+    "h_9d9bd38ff645f8": {
+      "author": "Cixuy <2515889741@qq.com>"
+    }
+  },
+  "sessions": {
+    "s_c2602386027b04": {
+      "agent_id": {
+        "tool": "workbuddy",
+        "id": "660ff8df-a45e-4559-a8a6-b9835e790ede",
+        "model": "deepseek-flash"
+      },
+      "human_author": "Cixuy <2515889741@qq.com>",
+      "custom_attributes": {
+        "stats_models": {"deepseek-flash":{"additions":24,"deletions":3}},
+        "stats_total_additions": 24,
+        "stats_total_deletions": 3
+      }
+    }
+  }
+}
