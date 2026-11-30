@@ -15,6 +15,7 @@ static volatile int g_running = 0;    // 1=内核在跑；0=正在停机，所�
 static int          g_tick_ms = 1;
 static int          g_current = -1;   // 当前占着 CPU 的任务
 static int          g_switch  = 0;    // 上下文切换次数
+static int          g_stopped_at_limit = 0;  // 1 = 撞上 max_ticks 停机，任务其实没跑完
 
 // trace：每个 tick 是谁在跑（Gantt 图的数据）
 static int g_owner[MAX_TICKS];
@@ -146,10 +147,13 @@ int task_create(const char* name, int prio, void (*fn)(void*), void* arg) {
 
 void rtos_start(int max_ticks) {
     pthread_t st;
-    pthread_create(&st, NULL, sched_main, NULL);
-    for (int i = 0; i < g_ntasks; ++i)
-        pthread_create(&g_tasks[i].th, NULL, task_tramp, (void*)(intptr_t)i);
 
+    // g_running 必须在创建线程之前置 1。
+    // 以前的顺序是「先 pthread_create 再 g_running=1」，新线程一进去就看
+    // task_tramp 第一行的 while (g_running && ...)：g_running 还是 0（rtos_init 刚置的），
+    // 循环条件为假直接跳过等待，接着 if (g_running) 也不成立，函数体根本没跑，
+    // 立刻把状态写成 T_DONE。表现是 --repeat N 偶发 highBlocked 205→0、lowCs 210→209，
+    // 概率跟线程启动速度有关（约 1/4 轮），属于不可复现的偶发失败。
     pthread_mutex_lock(&g_lock);
     g_running = 1;
     int next = highest_ready();
@@ -161,7 +165,12 @@ void rtos_start(int max_ticks) {
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
 
+    pthread_create(&st, NULL, sched_main, NULL);
+    for (int i = 0; i < g_ntasks; ++i)
+        pthread_create(&g_tasks[i].th, NULL, task_tramp, (void*)(intptr_t)i);
+
     // 等到"全部任务结束"或"到 max_ticks"
+    int hit_limit = 0;
     for (;;) {
         struct timespec ts = {0, 1000000L};
         nanosleep(&ts, NULL);
@@ -170,8 +179,10 @@ void rtos_start(int max_ticks) {
         for (int i = 0; i < g_ntasks; ++i) if (g_tasks[i].state != T_DONE) all_done = 0;
         int t = g_tick;
         pthread_mutex_unlock(&g_lock);
-        if (all_done || t >= max_ticks) break;
+        if (all_done) break;
+        if (t >= max_ticks) { hit_limit = 1; break; }
     }
+    g_stopped_at_limit = hit_limit;
 
     pthread_mutex_lock(&g_lock);
     g_running = 0;
@@ -201,6 +212,8 @@ const int* rtos_owner_series(int* n) { if (n) *n = g_owner_n; return g_owner; }
 
 // 缓冲满后就停止记录（第 106 行），这里告诉调用方尾部是不是丢了。
 int rtos_owner_truncated(void) { return g_owner_n >= MAX_TICKS; }
+
+int rtos_stopped_at_limit(void) { return g_stopped_at_limit; }
 
 // ============================ 任务侧 API ============================
 // 消耗 n 个 tick 的"CPU 时间"。

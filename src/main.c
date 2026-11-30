@@ -86,6 +86,7 @@ typedef struct {
     uint64_t    total;
     int         switches;
     int         truncated;              // 1 = 本次 tick 数超过 MAX_TICKS，时间线/JSON trace 只到一半
+    int         cut;                    // 1 = 撞上运行上限停机，任务没跑完（指标不可信）
     int         own_n;                  // 该场景的 owner 序列快照
     int         own[MAX_TICKS];
 } result_t;
@@ -115,6 +116,7 @@ static result_t run_scenario(const char* name, int inherit, const char* trace_pa
     r.high_got     = g_high_got_t;
     r.high_block_t = g_high_block_t;
     r.total        = (uint64_t)rtos_tick_total();
+    r.cut          = rtos_stopped_at_limit();
 
     // 统计 HIGH 被阻塞期间，MED 白占了多少 tick（插队代价）+ 快照 owner 序列
     {
@@ -320,6 +322,13 @@ int main(int argc, char** argv) {
     a = run_scenario("场景 A：不开启优先级继承", 0, pa);
     b = run_scenario("场景 B：开启优先级继承",   1, pb);
 
+    // 撞上限停机意味着这个场景根本没跑完，指标没有意义，必须和"不一致"一样算失败，
+    // 否则它会伪装成一次漂亮的数据混在结果里（HIGH 阻塞 0 tick 看着像"没反转"）。
+    int cut_bad = a.cut || b.cut;
+    if (cut_bad)
+        printf("\n[自检] 场景撞上运行上限被截断（A:%d B:%d），本次指标不可信，请加大上限或减小 --cs/--med\n",
+               a.cut, b.cut);
+
     int soak_bad = 0;
     // ---- 自检：同一份配置重复跑 N 次，关键指标必须完全一致 ----
     // 这条检查把 README 里"连跑 5 次指标一致"的结论变成可执行断言，
@@ -337,6 +346,8 @@ int main(int argc, char** argv) {
                      (a2.med_during_block == a.med_during_block) &&
                      (b2.high_blocked == b.high_blocked) &&
                      (b2.low_cs       == b.low_cs);
+            // 任务没跑完（HIGH 没拿到锁）也算不一致：这就是偶发 highBlocked 205→0 的来源
+            if (a2.cut || b2.cut) ok = 0;
             if (!ok) {
                 ++bad;
                 printf("  第 %d 次不一致：A highBlocked %llu->%llu  lowCs %llu->%llu\n", k + 1,
@@ -349,6 +360,7 @@ int main(int argc, char** argv) {
                (unsigned long long)a.high_blocked, (unsigned long long)a.low_cs);
         soak_bad = bad;
     }
+    if (cut_bad) soak_bad = soak_bad ? soak_bad : 1;
 
     if (json) {
         // 自检写在 JSON 字段里而不是 stderr，机器人只解析 stdout 也能看到不一致

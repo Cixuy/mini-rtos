@@ -54,6 +54,7 @@ void rtos_start(int max_ticks);
 int  rtos_tick_total(void);
 const int* rtos_owner_series(int* n);   // 每个 tick 占着 CPU 的任务 id
 int  rtos_owner_truncated(void);        // 1 = 跑过的 tick 超过 MAX_TICKS，trace 尾部被截
+int  rtos_stopped_at_limit(void);       // 1 = 撞上 max_ticks 才停的，任务没跑完，指标不可信
 
 // ---- 同步原语 ----
 void sem_init_(sem_t_* s, int count, int is_mutex, int inherit);
