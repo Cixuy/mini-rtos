@@ -85,6 +85,7 @@ typedef struct {
     uint64_t    med_during_block;
     uint64_t    total;
     int         switches;
+    int         truncated;              // 1 = 本次 tick 数超过 MAX_TICKS，时间线/JSON trace 只到一半
     int         own_n;                  // 该场景的 owner 序列快照
     int         own[MAX_TICKS];
 } result_t;
@@ -104,7 +105,10 @@ static result_t run_scenario(const char* name, int inherit, const char* trace_pa
     g_med_id  = task_create("MED",  4, med_task,  NULL);
     g_low_id  = task_create("LOW",  6, low_task,  NULL);
 
-    rtos_start(600);
+    // 运行上限必须随场景参数放大：以前写死 600，--cs/--med 调大后 HIGH 还没拿到锁
+    // 内核就到点停机，两个场景打印出一模一样的结论（看起来"继承没用"），退码还是 0。
+    // 多给 200 tick 收尾余量（HIGH 拿到锁后还要 busy(5)、LOW 解锁等）。
+    rtos_start(10 + g_cs_ticks + g_med_ticks + 200);
 
     r.high_blocked = g_high_blocked;
     r.low_cs       = g_low_cs;
@@ -119,6 +123,7 @@ static result_t run_scenario(const char* name, int inherit, const char* trace_pa
         for (t = (int)g_high_block_t; t < (int)g_high_got_t && t < n; ++t)
             if (owner[t] == g_med_id) r.med_during_block++;
         r.own_n = (n < MAX_TICKS) ? n : MAX_TICKS;
+        r.truncated = rtos_owner_truncated();
         memcpy(r.own, owner, (size_t)r.own_n * sizeof(int));
     }
 
@@ -154,6 +159,11 @@ static void print_scene(const result_t* r) {
     printf("  MED   "); draw_timeline(r, g_med_id,  '+');
     printf("  HIGH  "); draw_timeline(r, g_high_id, '*');
     printf("        (#=LOW  +=MED  *=HIGH  .=空闲)\n");
+    // trace 缓冲只有 MAX_TICKS 个 tick，超了尾部就丢：不吭声的话时间线看着"整场跑完"，
+    // 实际后半段全是编造的（draw_timeline 按 own_n 均摊，末尾会被拉长）。
+    if (r->truncated)
+        printf("  [注意] 本次 %llu tick 超过 trace 缓冲 %d，时间线与 trace 文件只覆盖前 %d tick\n",
+               (unsigned long long)r->total, MAX_TICKS, MAX_TICKS);
 }
 
 // ---------------- 表格：按显示列宽对齐（中文占两列） ----------------
@@ -345,13 +355,14 @@ int main(int argc, char** argv) {
         printf("{\"no_inherit\":{\"highBlocked\":%llu,\"lowCs\":%llu,\"medDuringBlock\":%llu,"
                "\"highGot\":%llu,\"total\":%llu},"
                "\"inherit\":{\"highBlocked\":%llu,\"lowCs\":%llu,\"medDuringBlock\":%llu,"
-               "\"highGot\":%llu,\"total\":%llu},\"repeat\":%d,\"soakBad\":%d}\n",
+               "\"highGot\":%llu,\"total\":%llu},\"repeat\":%d,\"soakBad\":%d,\"traceTruncated\":%d}\n",
                (unsigned long long)a.high_blocked, (unsigned long long)a.low_cs,
                (unsigned long long)a.med_during_block, (unsigned long long)a.high_got,
                (unsigned long long)a.total,
                (unsigned long long)b.high_blocked, (unsigned long long)b.low_cs,
                (unsigned long long)b.med_during_block, (unsigned long long)b.high_got,
-               (unsigned long long)b.total, repeat > 1 ? repeat : 0, soak_bad);
+               (unsigned long long)b.total, repeat > 1 ? repeat : 0, soak_bad,
+               a.truncated || b.truncated);
     } else {
         print_scene(&a);
         print_scene(&b);

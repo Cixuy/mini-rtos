@@ -199,6 +199,9 @@ int rtos_tick_total(void) { return g_tick; }
 
 const int* rtos_owner_series(int* n) { if (n) *n = g_owner_n; return g_owner; }
 
+// 缓冲满后就停止记录（第 106 行），这里告诉调用方尾部是不是丢了。
+int rtos_owner_truncated(void) { return g_owner_n >= MAX_TICKS; }
+
 // ============================ 任务侧 API ============================
 // 消耗 n 个 tick 的"CPU 时间"。
 // 关键点：这里不自己 sleep，而是等调度器把 g_tick 推上去 —— 任务的工作严格
