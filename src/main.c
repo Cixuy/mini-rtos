@@ -46,6 +46,10 @@ static uint64_t g_high_block_t = 0;
 static uint64_t g_high_got_t   = 0;
 static uint64_t g_high_blocked = 0;
 static uint64_t g_low_cs       = 0;
+// 优先级继承最隐蔽的坏法：只抬不降（LOW 解完锁还停在 prio 1），
+// 指标上 highBlocked / lowCs 完全不变，照样"全部一致"。这里直接查内核状态。
+static int      g_prio_leak    = 0;   // 1 = 解完锁有任务的 prio != base_prio
+static uint64_t g_prio_leak_at = 0;
 
 static void low_task(void* a) {
     (void)a;
@@ -55,6 +59,12 @@ static void low_task(void* a) {
     busy((unsigned)g_cs_ticks);                 // 临界区：擦 4KB Flash + 写配置
     g_low_cs = (uint64_t)rtos_tick_total() - t0;
     sem_post_(&M, me);
+    // 持有者释放后必须回到 base_prio。用内核自己的查询而不是猜，查一次就能抓住"只抬不降"。
+    int base = 0, eff = rtos_task_prio(me, &base);
+    if (eff >= 0 && eff != base) {
+        g_prio_leak    = 1;
+        g_prio_leak_at = (uint64_t)rtos_tick_total();
+    }
 }
 
 static void med_task(void* a) {
@@ -87,6 +97,7 @@ typedef struct {
     int         switches;
     int         truncated;              // 1 = 本次 tick 数超过 MAX_TICKS，时间线/JSON trace 只到一半
     int         cut;                    // 1 = 撞上运行上限停机，任务没跑完（指标不可信）
+    int         prioLeak;               // 1 = 解锁后持有者优先级没还原（继承只抬不降）
     int         own_n;                  // 该场景的 owner 序列快照
     int         own[MAX_TICKS];
 } result_t;
@@ -99,6 +110,7 @@ static result_t run_scenario(const char* name, int inherit, const char* trace_pa
 
     rtos_init(1);
     g_high_block_t = g_high_got_t = g_high_blocked = g_low_cs = 0;
+    g_prio_leak = 0;
 
     sem_init_(&M, 1, /*is_mutex=*/1, /*inherit=*/inherit);
 
@@ -117,6 +129,7 @@ static result_t run_scenario(const char* name, int inherit, const char* trace_pa
     r.high_block_t = g_high_block_t;
     r.total        = (uint64_t)rtos_tick_total();
     r.cut          = rtos_stopped_at_limit();
+    r.prioLeak     = g_prio_leak;
 
     // 统计 HIGH 被阻塞期间，MED 白占了多少 tick（插队代价）+ 快照 owner 序列
     {
@@ -324,10 +337,16 @@ int main(int argc, char** argv) {
 
     // 撞上限停机意味着这个场景根本没跑完，指标没有意义，必须和"不一致"一样算失败，
     // 否则它会伪装成一次漂亮的数据混在结果里（HIGH 阻塞 0 tick 看着像"没反转"）。
-    int cut_bad = a.cut || b.cut;
-    if (cut_bad)
+    // 优先级继承的语义断言：不许泄漏。原来这条只靠人看结果，内核若改成"只抬不降"
+    // （LOW 永远停在 prio 1），highBlocked / lowCs 一个都不变，自检全绿。
+    if (a.prioLeak || b.prioLeak) {
+        printf("\n[自检] 解锁后优先级未还原（A:%d B:%d，tick %llu），优先级继承只抬不降\n",
+               a.prioLeak, b.prioLeak, (unsigned long long)g_prio_leak_at);
+    }
+    if (a.cut || b.cut)
         printf("\n[自检] 场景撞上运行上限被截断（A:%d B:%d），本次指标不可信，请加大上限或减小 --cs/--med\n",
                a.cut, b.cut);
+    int cut_bad = a.cut || b.cut || a.prioLeak || b.prioLeak;
 
     int soak_bad = 0;
     // ---- 自检：同一份配置重复跑 N 次，关键指标必须完全一致 ----
@@ -367,14 +386,15 @@ int main(int argc, char** argv) {
         printf("{\"no_inherit\":{\"highBlocked\":%llu,\"lowCs\":%llu,\"medDuringBlock\":%llu,"
                "\"highGot\":%llu,\"total\":%llu},"
                "\"inherit\":{\"highBlocked\":%llu,\"lowCs\":%llu,\"medDuringBlock\":%llu,"
-               "\"highGot\":%llu,\"total\":%llu},\"repeat\":%d,\"soakBad\":%d,\"traceTruncated\":%d}\n",
+               "\"highGot\":%llu,\"total\":%llu},\"repeat\":%d,\"soakBad\":%d,\"traceTruncated\":%d,\"prioLeak\":%d}\n",
                (unsigned long long)a.high_blocked, (unsigned long long)a.low_cs,
                (unsigned long long)a.med_during_block, (unsigned long long)a.high_got,
                (unsigned long long)a.total,
                (unsigned long long)b.high_blocked, (unsigned long long)b.low_cs,
                (unsigned long long)b.med_during_block, (unsigned long long)b.high_got,
                (unsigned long long)b.total, repeat > 1 ? repeat : 0, soak_bad,
-               a.truncated || b.truncated);
+               a.truncated || b.truncated,
+               (a.prioLeak || b.prioLeak) ? 1 : 0);
     } else {
         print_scene(&a);
         print_scene(&b);

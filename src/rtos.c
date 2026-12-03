@@ -215,6 +215,17 @@ int rtos_owner_truncated(void) { return g_owner_n >= MAX_TICKS; }
 
 int rtos_stopped_at_limit(void) { return g_stopped_at_limit; }
 
+// 只读查询：给上层写"继承不许泄漏"这类语义断言用，不改任何状态
+int rtos_task_prio(int id, int* base) {
+    if (id < 0 || id >= g_ntasks) return -1;
+    int eff;
+    pthread_mutex_lock(&g_lock);
+    eff = g_tasks[id].prio;
+    if (base) *base = g_tasks[id].base_prio;
+    pthread_mutex_unlock(&g_lock);
+    return eff;
+}
+
 // ============================ 任务侧 API ============================
 // 消耗 n 个 tick 的"CPU 时间"。
 // 关键点：这里不自己 sleep，而是等调度器把 g_tick 推上去 —— 任务的工作严格
