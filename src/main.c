@@ -399,11 +399,14 @@ int main(int argc, char** argv) {
         print_scene(&a);
         print_scene(&b);
         print_table(&a, &b);
-        printf("  trace 已写入 %s / trace_inherit.json / summary.json\n", outdir);
     }
 
     FILE* f = fopen(ps, "w");
-    if (f) {
+    int io_err = 0;
+    if (!f) {
+        fprintf(stderr, "error: 无法写入 %s\n", ps);
+        io_err = 1;
+    } else {
         fprintf(f,
             "{\"tickMs\":1,\"a\":{\"name\":\"no-inherit\",\"highBlocked\":%llu,\"medDuringBlock\":%llu,"
             "\"highGot\":%llu,\"lowCs\":%llu,\"total\":%llu},\n"
@@ -413,7 +416,11 @@ int main(int argc, char** argv) {
             (unsigned long long)a.high_got, (unsigned long long)a.low_cs, (unsigned long long)a.total,
             (unsigned long long)b.high_blocked, (unsigned long long)b.med_during_block,
             (unsigned long long)b.high_got, (unsigned long long)b.low_cs, (unsigned long long)b.total);
-        fclose(f);
+        // stdio 的 fprintf 只写进缓冲，磁盘满/配额超限要等 fclose 刷盘才暴露
+        if (fclose(f) != 0) { fprintf(stderr, "error: 写入 %s 失败\n", ps); io_err = 1; }
     }
-    return soak_bad ? 1 : 0;   // 自检不一致时让 make / CI 失败
+    if (!json && !io_err)
+        printf("  trace 已写入 %s / trace_inherit.json / summary.json\n", outdir);
+    if (soak_bad) return 1;      // 自检不一致优先于写盘失败
+    return io_err ? 2 : 0;       // 写盘失败不能照样打印"已写入"并退 0
 }
